@@ -452,7 +452,7 @@ const server = http.createServer(async (req, res) => {
     const results = {};
     EXIT_SOURCES.forEach((source, i) => { results[source] = values[i]; });
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ time: new Date().toISOString(), results }, null, 2) + '\n');
+    res.end(JSON.stringify({ time_utc: new Date().toISOString(), sources: results }, null, 2) + '\n');
     return;
   }
   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
