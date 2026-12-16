@@ -1,6 +1,8 @@
-FROM python:3.12-alpine
+FROM node:22-alpine
 WORKDIR /app
-COPY app.py ./
+COPY package.json server.js ./
+RUN node --check server.js
+ENV NODE_ENV=production
 EXPOSE 8080
 USER 1000
-CMD ["python", "-u", "app.py"]
+CMD ["node", "server.js"]
