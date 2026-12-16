@@ -1,0 +1,14 @@
+{
+  "name": "runway-exit-check",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Node VLESS+WS server with / and /exit egress checks",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "check": "node --check server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
