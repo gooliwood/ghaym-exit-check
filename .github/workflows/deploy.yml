@@ -1,0 +1,54 @@
+# Deploy to ghaym.cloud — build, push to your private registry, then deploy.
+# Auth is GitHub OIDC (no stored secrets): the registry + container trust
+# this repo's main branch, configured in the ghaym.cloud portal.
+name: Deploy to ghaym.cloud
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # required for OIDC
+
+concurrency:
+  group: deploy-egress-check
+  cancel-in-progress: false
+
+env:
+  REGISTRY_HOST: registry.alawadi.cloud
+  IMAGE: registry.alawadi.cloud/t-ee005cab8543/egress-check
+  CONTAINER_ID: 7c94d596-96a3-4e0f-ac2e-913c2dc8d924
+  DEPLOY_API: https://api.alawadi.cloud
+  OIDC_AUDIENCE: https://api.alawadi.cloud
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get OIDC token
+        id: oidc
+        run: |
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$OIDC_AUDIENCE" | jq -r .value)
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to registry
+        run: echo "${{ steps.oidc.outputs.token }}" | docker login "$REGISTRY_HOST" -u oidc --password-stdin
+
+      - name: Build and push image
+        run: |
+          docker build -t "$IMAGE:$GITHUB_SHA" .
+          docker push "$IMAGE:$GITHUB_SHA"
+
+      - name: Deploy to ghaym.cloud
+        run: |
+          curl -fsS -X POST "$DEPLOY_API/api/portal/containers/$CONTAINER_ID/deploy" \
+            -H "Authorization: Bearer ${{ steps.oidc.outputs.token }}" \
+            -H 'Content-Type: application/json' \
+            -d "{\"image\":\"$IMAGE:$GITHUB_SHA\"}"
