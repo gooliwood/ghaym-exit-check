@@ -16,7 +16,7 @@ on:
 
 # One deploy at a time per app; a newer push supersedes the queued one.
 concurrency:
-  group: ghaym-deploy-7c94d596-96a3-4e0f-ac2e-913c2dc8d924
+  group: ghaym-deploy-1a8393e6-6c48-43e7-a472-531b3c1fa668
   cancel-in-progress: true
 
 env:
@@ -27,8 +27,8 @@ env:
   # OIDC audience for the registry push trust.
   PUSH_AUDIENCE: alawadi-registry:3ea9f27e-dbe9-4257-bfbe-113fd66958bf
   # OIDC audience + target for the deploy call.
-  DEPLOY_AUDIENCE: alawadi-deploy:container:7c94d596-96a3-4e0f-ac2e-913c2dc8d924
-  TARGET_ID: 7c94d596-96a3-4e0f-ac2e-913c2dc8d924
+  DEPLOY_AUDIENCE: alawadi-deploy:container:1a8393e6-6c48-43e7-a472-531b3c1fa668
+  TARGET_ID: 1a8393e6-6c48-43e7-a472-531b3c1fa668
   # Path to your Dockerfile. Change if it is not at the repo root.
   DOCKERFILE: Dockerfile
   GHAYM_API_URL: https://api.ghaym.cloud
