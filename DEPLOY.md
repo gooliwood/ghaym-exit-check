@@ -1,1 +1,1 @@
-Deployed on ghaym.cloud via GitHub Actions OIDC.
+Deployed on ghaym.cloud via GitHub Actions OIDC.App: egress-check (Micro, UAE).
