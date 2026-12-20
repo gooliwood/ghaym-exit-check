@@ -1,54 +1,126 @@
-# Deploy to ghaym.cloud — build, push to your private registry, then deploy.
-# Auth is GitHub OIDC (no stored secrets): the registry + container trust
-# this repo's main branch, configured in the ghaym.cloud portal.
-name: Deploy to ghaym.cloud
-
+# .github/workflows/deploy.yml
+#
+# Build the image, push it to registry.alawadi.cloud over OIDC (no static
+# credentials), deploy that exact commit, then wait until the platform
+# reports the rollout finished - this workflow only goes green when the
+# new version is actually serving.
+#
+# Adjust for your app:
+#   - Runtime Node · Express - the container listens on port 8080.
+#   - Set the start command to your entrypoint (default: node server.js).
+#   - Express must bind 0.0.0.0 and read process.env.PORT.
+name: Deploy
 on:
   push:
     branches: [main]
-  workflow_dispatch:
 
-permissions:
-  contents: read
-  id-token: write # required for OIDC
-
+# One deploy at a time per app; a newer push supersedes the queued one.
 concurrency:
-  group: deploy-egress-check
-  cancel-in-progress: false
+  group: ghaym-deploy-7c94d596-96a3-4e0f-ac2e-913c2dc8d924
+  cancel-in-progress: true
 
 env:
-  REGISTRY_HOST: registry.alawadi.cloud
+  # Image repository in your registry. Tagged with the commit SHA below.
   IMAGE: registry.alawadi.cloud/t-ee005cab8543/egress-check
-  CONTAINER_ID: 7c94d596-96a3-4e0f-ac2e-913c2dc8d924
-  DEPLOY_API: https://api.alawadi.cloud
-  OIDC_AUDIENCE: https://api.alawadi.cloud
+  # Registry-backed build cache — repeat builds skip unchanged layers.
+  CACHE_REF: registry.alawadi.cloud/t-ee005cab8543/egress-check:buildcache
+  # OIDC audience for the registry push trust.
+  PUSH_AUDIENCE: alawadi-registry:3ea9f27e-dbe9-4257-bfbe-113fd66958bf
+  # OIDC audience + target for the deploy call.
+  DEPLOY_AUDIENCE: alawadi-deploy:container:7c94d596-96a3-4e0f-ac2e-913c2dc8d924
+  TARGET_ID: 7c94d596-96a3-4e0f-ac2e-913c2dc8d924
+  # Path to your Dockerfile. Change if it is not at the repo root.
+  DOCKERFILE: Dockerfile
+  GHAYM_API_URL: https://api.ghaym.cloud
+
+permissions:
+  id-token: write # required to mint GitHub OIDC tokens
+  contents: read
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    environment: production
     steps:
       - uses: actions/checkout@v4
 
-      - name: Get OIDC token
-        id: oidc
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Build FIRST, without pushing. The registry token is fetched after
+      # this step so a long build can never outlive it.
+      - name: Build image
+        env:
+          # Zot rejects the default build-attestation manifest.
+          BUILDX_NO_DEFAULT_ATTESTATIONS: 1
         run: |
-          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$OIDC_AUDIENCE" | jq -r .value)
+          docker buildx build \
+            --cache-from "type=registry,ref=$CACHE_REF" \
+            -f "$DOCKERFILE" \
+            -t "$IMAGE:${{ github.sha }}" .
+
+      - name: Log in to registry.alawadi.cloud (OIDC, fresh token)
+        run: |
+          TOKEN="$(curl -sSf \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$PUSH_AUDIENCE" | jq -r .value)"
           echo "::add-mask::$TOKEN"
-          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+          echo "$TOKEN" | docker login registry.alawadi.cloud -u oidc --password-stdin
 
-      - name: Log in to registry
-        run: echo "${{ steps.oidc.outputs.token }}" | docker login "$REGISTRY_HOST" -u oidc --password-stdin
-
-      - name: Build and push image
+      # Every layer is already in the local build cache, so this re-run is
+      # near-instant: it uploads the image and refreshes the shared cache.
+      - name: Push image + build cache
+        env:
+          BUILDX_NO_DEFAULT_ATTESTATIONS: 1
         run: |
-          docker build -t "$IMAGE:$GITHUB_SHA" .
-          docker push "$IMAGE:$GITHUB_SHA"
+          docker buildx build --push \
+            --cache-from "type=registry,ref=$CACHE_REF" \
+            --cache-to "type=registry,ref=$CACHE_REF,mode=max" \
+            -f "$DOCKERFILE" \
+            -t "$IMAGE:${{ github.sha }}" .
 
-      - name: Deploy to ghaym.cloud
+      - name: Deploy (OIDC → short-lived deploy token)
+        id: deploy
         run: |
-          curl -fsS -X POST "$DEPLOY_API/api/portal/containers/$CONTAINER_ID/deploy" \
-            -H "Authorization: Bearer ${{ steps.oidc.outputs.token }}" \
-            -H 'Content-Type: application/json' \
-            -d "{\"image\":\"$IMAGE:$GITHUB_SHA\"}"
+          OIDC="$(curl -sSf \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$DEPLOY_AUDIENCE" | jq -r .value)"
+          DEPLOY_TOKEN="$(curl -sSf -X POST \
+            -H "Authorization: Bearer $OIDC" \
+            "$GHAYM_API_URL/v1/containers/$TARGET_ID/deploy-token" | jq -r .token)"
+          echo "::add-mask::$DEPLOY_TOKEN"
+          RESPONSE="$(curl -sSf -X POST \
+            -H "Authorization: Bearer $DEPLOY_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{\"image\":\"$IMAGE:${{ github.sha }}\",\"commit_sha\":\"${{ github.sha }}\",\"actor\":\"${{ github.actor }}\"}" \
+            "$GHAYM_API_URL/v1/containers/$TARGET_ID/deploy")"
+          POLL_TOKEN="$(printf '%s' "$RESPONSE" | jq -r .poll_token)"
+          echo "::add-mask::$POLL_TOKEN"
+          {
+            echo "status_url=$(printf '%s' "$RESPONSE" | jq -r .status_url)"
+            echo "poll_token=$POLL_TOKEN"
+          } >> "$GITHUB_OUTPUT"
+
+      # CI goes green only when the new version is serving.
+      - name: Wait for rollout
+        run: |
+          for _ in $(seq 1 120); do
+            RESPONSE="$(curl -sSf \
+              -H "Authorization: Bearer ${{ steps.deploy.outputs.poll_token }}" \
+              "${{ steps.deploy.outputs.status_url }}")"
+            STATUS="$(printf '%s' "$RESPONSE" | jq -r .status)"
+            echo "rollout: $STATUS"
+            case "$STATUS" in
+              succeeded) exit 0 ;;
+              failed|rolled_back|superseded|stranded)
+                # Prefix, flatten, and bound the API message before printing it:
+                # a backend reason can never become a GitHub workflow command
+                # or flood the job log, but the developer still sees what to fix.
+                REASON="$(printf '%s' "$RESPONSE" | jq -r '(.message // "") | gsub("[\u0000-\u001F\u007F]"; " ") | .[0:500]')"
+                echo "rollout failed: ${REASON:-No failure reason was provided. Open the app Deploy tab for details.}"
+                exit 1
+                ;;
+            esac
+            sleep 5
+          done
+          echo "timed out waiting for the rollout"
+          exit 1
